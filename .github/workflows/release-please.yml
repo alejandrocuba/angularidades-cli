@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -23,6 +24,7 @@ jobs:
           release-type: node
 
       - name: Auto-merge Release PR
+        id: auto_merge
         if: ${{ steps.release.outputs.pr }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -33,3 +35,20 @@ jobs:
           gh pr merge "$PR_NUMBER" --repo "$GH_REPO" --squash --admin || \
           gh pr merge "$PR_NUMBER" --repo "$GH_REPO" --squash || \
           gh pr merge "$PR_NUMBER" --repo "$GH_REPO" --auto --squash
+
+          merged="false"
+          for i in $(seq 1 36); do
+            state="$(gh pr view "$PR_NUMBER" --repo "$GH_REPO" --json state --jq '.state')"
+            if [ "$state" = "MERGED" ]; then
+              merged="true"
+              break
+            fi
+            sleep 5
+          done
+          echo "merged=$merged" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release
+        if: ${{ steps.auto_merge.outputs.merged == 'true' }}
+        uses: googleapis/release-please-action@v4
+        with:
+          release-type: node
