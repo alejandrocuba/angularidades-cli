@@ -22,5 +22,6 @@ tmp-*/
 .agents/
 episodes/
 
-# Binary / License / Static Files
+# Binary / License / Generated Files
 LICENSE
+CHANGELOG.md

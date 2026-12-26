@@ -12,6 +12,7 @@ out/
 .nuxt/
 .cache/
 .parcel-cache/
+.wrangler/
 
 # Logs
 *.log
@@ -19,6 +20,10 @@ npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
+
+# Playwright
+playwright-report/
+test-results/
 
 # System Files (OS-specific)
 .DS_Store
