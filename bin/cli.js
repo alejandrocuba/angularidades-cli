@@ -1,20 +1,24 @@
-import { fileURLToPath } from 'url';
 import { Command } from 'commander';
-import path from 'path';
 import fs from 'fs';
 import * as p from '@clack/prompts';
+import pkg from '../package.json' with { type: 'json' };
 import { colors, setLogLevel } from '../scripts/publisher/logger.js';
 import { scaffoldEpisode } from '../scripts/publisher/scaffold.js';
 import { publishEpisode } from '../scripts/publisher/index.js';
+import {
+  CliError,
+  CancelledError,
+  getEpisodesDir,
+  resolveEpisodeDir,
+  isMain
+} from '../scripts/publisher/utils.js';
 
 async function ensureEpisodeExists(episode) {
   if (!episode) return null;
   if (episode === 'latest') return 'latest';
 
-  const episodesDir =
-    process.env.ANGULARIDADES_EPISODES_DIR || path.join(import.meta.dirname, '../episodes');
-  const episodeNumber = episode.toString().padStart(4, '0');
-  const episodeDir = path.join(episodesDir, episodeNumber);
+  const episodesDir = getEpisodesDir();
+  const { episodeNumber, episodeDir } = resolveEpisodeDir(episodesDir, episode);
 
   if (!fs.existsSync(episodeDir)) {
     p.intro(`${colors.cyan}${colors.bold}Angularidades CLI${colors.reset}`);
@@ -26,11 +30,11 @@ async function ensureEpisodeExists(episode) {
 
     if (p.isCancel(confirmCreate) || !confirmCreate) {
       p.cancel('Operation cancelled.');
-      process.exit(0);
+      throw new CancelledError();
     }
 
     await scaffoldEpisode(episodeNumber);
-    process.exit(0);
+    throw new CancelledError();
   }
   return episodeNumber;
 }
@@ -92,7 +96,7 @@ async function runInteractiveMenu(program) {
 
   if (p.isCancel(selected)) {
     p.cancel('Operation cancelled.');
-    process.exit(0);
+    throw new CancelledError();
   }
 
   if (selected === 'scaffold') {
@@ -106,13 +110,52 @@ async function runInteractiveMenu(program) {
   }
 }
 
+function buildCompletionScript() {
+  const defaultEpisodesDir = getEpisodesDir().replace(/'/g, `'\\''`);
+  return `
+#compdef _angularidades angularidades
+
+_angularidades() {
+  local -a commands
+  commands=(
+    'scaffold:Create new episode structure'
+    'new:Alias for scaffold'
+    'create:Alias for scaffold'
+    'publish:Sync and upload episode to YouTube'
+    'sync:Alias for publish'
+    'doctor:Run diagnostic check'
+    'check:Alias for doctor'
+    'validate:Alias for doctor'
+    'completion:Generate shell autocompletion script'
+  )
+  _arguments '1: :->command' '2: :->args'
+  case $state in
+    command)
+      _describe -t commands 'angularidades commands' commands
+      ;;
+    args)
+      case $line[1] in
+        publish|sync|doctor|check|validate)
+          local episodes_dir="\${ANGULARIDADES_EPISODES_DIR:-'${defaultEpisodesDir}'}"
+          local -a episodes
+          episodes=(\${episodes_dir}/<->(N/:t))
+          episodes+=('latest')
+          _describe -t episodes 'episode' episodes
+          ;;
+      esac
+      ;;
+  esac
+}
+`.trim();
+}
+
 async function main() {
   const program = new Command();
 
   program
     .name('angularidades')
     .description('CLI for the Angularidades podcast operations')
-    .version('1.0.0')
+    .version(pkg.version)
     .usage('[command] [options]')
     .option('-v, --verbose', 'enable verbose logging')
     .option('-s, --silent', 'suppress all normal output');
@@ -126,7 +169,7 @@ async function main() {
     styleDescriptionText: (str) => colors.reset + str
   });
 
-  program.hook('preAction', (_thisCommand, _actionCommand) => {
+  program.hook('preAction', () => {
     const globalOpts = program.opts();
     setLogLevel({
       verbose: !!globalOpts.verbose,
@@ -136,7 +179,17 @@ async function main() {
 
   program.on('command:*', (operands) => {
     const unknownCmd = operands[0];
-    const availableCommands = ['scaffold', 'publish', 'doctor', 'completion'];
+    const availableCommands = [
+      'scaffold',
+      'new',
+      'create',
+      'publish',
+      'sync',
+      'doctor',
+      'check',
+      'validate',
+      'completion'
+    ];
 
     let closestCmd = null;
     let minDistance = Infinity;
@@ -157,13 +210,12 @@ async function main() {
     } else {
       console.error(`       See: ${colors.cyan}angularidades --help${colors.reset}\n`);
     }
-    process.exit(1);
+    throw new CliError(`unknown command '${unknownCmd}'`, 1);
   });
-
-  // Options and subcommands will be parsed and executed below
 
   program
     .command('scaffold [episode]')
+    .aliases(['new', 'create'])
     .description('Create new episode scaffolding directory structure and fetch initial captions')
     .action(async (episode) => {
       await runScaffold(episode);
@@ -171,6 +223,7 @@ async function main() {
 
   program
     .command('publish [episode]')
+    .alias('sync')
     .description('Sync and upload episode description, tags, metadata, and transcripts to YouTube')
     .option('-d, --dry-run', 'Preview payload and simulate publication offline or online')
     .action(async (episode, options) => {
@@ -179,6 +232,7 @@ async function main() {
 
   program
     .command('doctor [episode]')
+    .aliases(['check', 'validate'])
     .description('Run visual diagnostic checks on files, metadata, and YouTube API connectivity')
     .action(async (episode) => {
       await runDoctor(episode);
@@ -188,39 +242,9 @@ async function main() {
     .command('completion')
     .description('Generate shell autocompletion script for zsh')
     .action(() => {
-      const script = `
-#compdef _angularidades angularidades
-
-_angularidades() {
-  local -a commands
-  commands=(
-    'scaffold:Create new episode structure'
-    'publish:Sync and upload episode to YouTube'
-    'doctor:Run diagnostic check'
-    'completion:Generate shell autocompletion script'
-  )
-  _arguments '1: :->command' '2: :->args'
-  case $state in
-    command)
-      _describe -t commands 'angularidades commands' commands
-      ;;
-    args)
-      case $line[1] in
-        publish|doctor)
-          local -a episodes
-          episodes=($(ls -d episodes/* 2>/dev/null | awk -F/ '{print $NF}'))
-          episodes+=('latest')
-          _describe -t episodes 'episode' episodes
-          ;;
-      esac
-      ;;
-  esac
-}
-`;
-      console.log(script.trim());
+      console.log(buildCompletionScript());
     });
 
-  // Check if we should fall back to interactive menu
   const args = process.argv;
   if (args.length === 2) {
     await runInteractiveMenu(program);
@@ -230,20 +254,20 @@ _angularidades() {
   await program.parseAsync(args);
 }
 
-const isMain = () => {
-  if (!process.argv[1]) return false;
-  try {
-    return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));
-  } catch {
-    return false;
-  }
-};
-
-if (isMain()) {
+if (isMain(import.meta.url)) {
   main().catch((err) => {
+    if (err instanceof CancelledError) {
+      process.exit(0);
+    }
+    if (err instanceof CliError) {
+      if (err.exitCode !== 0 && !err.message.startsWith('unknown command')) {
+        console.error(`${colors.red}Error:${colors.reset} ${err.message}`);
+      }
+      process.exit(err.exitCode);
+    }
     console.error('Error:', err);
     process.exit(1);
   });
 }
 
-export { main };
+export { main, buildCompletionScript };

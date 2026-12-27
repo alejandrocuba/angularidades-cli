@@ -2,7 +2,6 @@
   "name": "angularidades-cli",
   "version": "1.0.0",
   "description": "Automated generation of summaries, chapters, and posts for the Angularidades podcast.",
-  "main": "index.js",
   "bin": {
     "angularidades": "./bin/cli.js"
   },
@@ -11,7 +10,6 @@
     "youtube:dry-run": "node bin/cli.js publish --dry-run",
     "youtube:doctor": "node bin/cli.js doctor",
     "setup": "node scripts/init.js",
-    "postinstall": "node scripts/init.js",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:e2e": "vitest run bin/cli.e2e.spec.js",
@@ -42,17 +40,17 @@
   "dependencies": {
     "@clack/prompts": "^1.9.0",
     "commander": "^15.1.0",
-    "dotenv": "^17.4.2",
-    "googleapis": "^171.4.0"
+    "dotenv": "^18.0.10",
+    "googleapis": "^191.0.0"
   },
   "devDependencies": {
-    "@commitlint/cli": "^21.2.4",
-    "@commitlint/config-conventional": "^21.2.4",
+    "@commitlint/cli": "^21.3.0",
+    "@commitlint/config-conventional": "^21.3.0",
     "@eslint/js": "^10.0.1",
-    "eslint": "^10.15.0",
-    "eslint-config-prettier": "^10.1.8",
+    "eslint": "^10.17.0",
+    "eslint-config-prettier": "^10.2.0",
     "husky": "^9.1.7",
-    "prettier": "^3.10.1",
-    "vitest": "^5.1.0"
+    "prettier": "^3.10.3",
+    "vitest": "^5.1.2"
   }
 }

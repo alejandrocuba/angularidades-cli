@@ -12,6 +12,20 @@ export default [
         process: 'readonly',
         console: 'readonly',
         Buffer: 'readonly',
+        fetch: 'readonly',
+        AbortSignal: 'readonly',
+        URL: 'readonly'
+      }
+    },
+    rules: {
+      'no-unused-vars': ['error', { argsIgnorePattern: '^_' }],
+      'no-undef': 'error'
+    }
+  },
+  {
+    files: ['**/*.spec.js'],
+    languageOptions: {
+      globals: {
         describe: 'readonly',
         test: 'readonly',
         expect: 'readonly',
@@ -20,10 +34,6 @@ export default [
         afterEach: 'readonly',
         setTimeout: 'readonly'
       }
-    },
-    rules: {
-      'no-unused-vars': ['error', { argsIgnorePattern: '^_' }],
-      'no-undef': 'error'
     }
   }
 ];

@@ -14,22 +14,25 @@ export const logLevel = {
   silent: false
 };
 
-const originalLog = console.log;
-const originalWarn = console.warn;
-
 export function setLogLevel(levels) {
   if (levels.verbose !== undefined) logLevel.verbose = levels.verbose;
-  if (levels.silent !== undefined) {
-    logLevel.silent = levels.silent;
-    if (logLevel.silent) {
-      console.log = () => {};
-      console.warn = () => {};
-    } else {
-      console.log = originalLog;
-      console.warn = originalWarn;
-    }
-  }
+  if (levels.silent !== undefined) logLevel.silent = levels.silent;
 }
+
+export const log = {
+  info: (...args) => {
+    if (!logLevel.silent) console.log(...args);
+  },
+  warn: (...args) => {
+    if (!logLevel.silent) console.warn(...args);
+  },
+  error: (...args) => {
+    console.error(...args);
+  },
+  debug: (...args) => {
+    if (logLevel.verbose && !logLevel.silent) console.log('[DEBUG]', ...args);
+  }
+};
 
 export function logDoctor(success, message, isWarning = false) {
   if (logLevel.silent) return;

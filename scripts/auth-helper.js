@@ -1,9 +1,8 @@
 import { google } from 'googleapis';
 import * as p from '@clack/prompts';
 import { colors, logAuthHelpNote } from './publisher/logger.js';
+import { CliError, CancelledError, isMain } from './publisher/utils.js';
 import dotenv from 'dotenv';
-import fs from 'fs';
-import { fileURLToPath } from 'url';
 
 dotenv.config({ quiet: true });
 
@@ -18,14 +17,10 @@ async function runAuthHelper(prompts = p) {
       `Please provide ${colors.bold}YOUTUBE_CLIENT_ID${colors.reset} and ${colors.bold}YOUTUBE_CLIENT_SECRET${colors.reset} in your .env file first.`
     );
     logAuthHelpNote(prompts);
-    process.exit(1);
+    throw new CliError('Missing YOUTUBE_CLIENT_ID or YOUTUBE_CLIENT_SECRET.');
   }
 
-  const oauth2Client = new google.auth.OAuth2(
-    CLIENT_ID,
-    CLIENT_SECRET,
-    'http://localhost' // Use a dummy redirect for desktop apps
-  );
+  const oauth2Client = new google.auth.OAuth2(CLIENT_ID, CLIENT_SECRET, 'http://localhost');
 
   const SCOPES = ['https://www.googleapis.com/auth/youtube.force-ssl'];
 
@@ -33,7 +28,7 @@ async function runAuthHelper(prompts = p) {
     access_type: 'offline',
     response_type: 'code',
     scope: SCOPES,
-    prompt: 'consent' // Forces receiving a refresh token
+    prompt: 'consent'
   });
 
   console.log(
@@ -58,7 +53,7 @@ async function runAuthHelper(prompts = p) {
 
   if (prompts.isCancel(code)) {
     prompts.cancel('Operation cancelled.');
-    process.exit(0);
+    throw new CancelledError();
   }
 
   const s = prompts.spinner();
@@ -77,21 +72,14 @@ async function runAuthHelper(prompts = p) {
     s.stop('Failed to retrieve token.');
     prompts.log.error(`Error exchanging code: ${error.message}`);
     logAuthHelpNote(prompts);
-    process.exit(1);
+    throw new CliError(`Error exchanging code: ${error.message}`);
   }
 }
 
-const isMain = () => {
-  if (!process.argv[1]) return false;
-  try {
-    return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));
-  } catch {
-    return false;
-  }
-};
-
-if (isMain()) {
+if (isMain(import.meta.url)) {
   runAuthHelper().catch((err) => {
+    if (err instanceof CancelledError) process.exit(0);
+    if (err instanceof CliError) process.exit(err.exitCode);
     p.log.error(`Unexpected error: ${err.message}`);
     process.exit(1);
   });

@@ -1,8 +1,9 @@
 import { google } from 'googleapis';
 import fs from 'fs';
 import path from 'path';
-import { logDoctor, colors } from './logger.js';
+import { log, logDoctor, colors } from './logger.js';
 import { saveCaptions } from './file-manager.js';
+import { CliError } from './utils.js';
 
 function initYouTube(credentials) {
   google.options({ timeout: 10000 });
@@ -18,9 +19,9 @@ async function fetchVideoDetails(youtube, videoId, isDoctor) {
   });
 
   if (!videoResponse.data.items || videoResponse.data.items.length === 0) {
+    const message = `Video with ID ${videoId} not found on YouTube.`;
     if (isDoctor) logDoctor(false, `Video with ID ${videoId} found on YouTube`);
-    else console.error(`Error: Video with ID ${videoId} not found.`);
-    process.exit(1);
+    throw new CliError(message);
   }
   if (isDoctor) logDoctor(true, `Video with ID ${videoId} found on YouTube`);
 
@@ -28,25 +29,21 @@ async function fetchVideoDetails(youtube, videoId, isDoctor) {
 }
 
 async function updateVideo(youtube, videoId, updatePayload) {
-  console.log(`\n${colors.cyan}${colors.bold}--- PUBLISHING ---${colors.reset}`);
-  console.log(
-    `${colors.cyan}↳${colors.reset} Updating YouTube Video: ${updatePayload.snippet.title}`
-  );
+  log.info(`\n${colors.cyan}${colors.bold}--- PUBLISHING ---${colors.reset}`);
+  log.info(`${colors.cyan}↳${colors.reset} Updating YouTube Video: ${updatePayload.snippet.title}`);
 
   await youtube.videos.update({
     part: 'snippet,recordingDetails,localizations',
     requestBody: updatePayload
   });
 
-  console.log(
+  log.info(
     `${colors.green}✔${colors.reset} Success! Video description and tags updated for video ID: ${videoId}`
   );
 }
 
 async function downloadExistingCaptions(youtube, videoId, episodeDir, isDoctor, isDryRun) {
   const recordingDir = path.join(episodeDir, '1_recording');
-
-  // Only proceed if NO transcript/caption files exist in either recording or publisher folders
   const publisherDir = path.join(episodeDir, '2_publisher');
 
   const hasLocalFiles =
@@ -87,27 +84,27 @@ async function downloadExistingCaptions(youtube, videoId, episodeDir, isDoctor, 
     if (isDoctor) {
       logDoctor(true, `Found ${captions.length} caption track(s) on YouTube`);
       captions.forEach((c) => {
-        console.log(
+        log.info(
           `    ${colors.cyan}↳${colors.reset} [${c.snippet.language}] ${c.snippet.name || c.snippet.trackKind}`
         );
       });
     }
 
     if (isDryRun) {
-      console.log(
+      log.info(
         `${colors.cyan}↳${colors.reset} [DRY RUN] Would download YouTube captions to ${episodeDir}/1_recording/`
       );
       return;
     }
 
-    let track =
+    const track =
       captions.find((c) => c.snippet.trackKind === 'ASR' && c.snippet.language === 'es') ||
       captions.find((c) => c.snippet.language === 'es') ||
       captions[0];
 
     if (track) {
       if (isDoctor) {
-        console.log(
+        log.info(
           `    ${colors.cyan}↳${colors.reset} Downloading YouTube captions (${track.snippet.language} - ${track.snippet.trackKind || 'standard'})...`
         );
       }
@@ -117,7 +114,6 @@ async function downloadExistingCaptions(youtube, videoId, episodeDir, isDoctor, 
       });
 
       let data = downloadRes.data;
-      // Handle Blob response if necessary (common in some Node environments/versions)
       if (typeof data.arrayBuffer === 'function') {
         data = Buffer.from(await data.arrayBuffer());
       }
@@ -132,12 +128,14 @@ async function downloadExistingCaptions(youtube, videoId, episodeDir, isDoctor, 
     }
   } catch (error) {
     if (isDoctor) logDoctor(false, `Failed to fetch captions list: ${error.message}`);
-    else console.warn(`Warning: Could not fetch existing captions - ${error.message}`);
+    else log.warn(`Warning: Could not fetch existing captions - ${error.message}`);
   }
 }
 
 async function uploadCaptions(youtube, videoId, transcripts) {
   let existingCaptions = [];
+  const results = [];
+
   try {
     const response = await youtube.captions.list({
       part: 'snippet',
@@ -145,86 +143,87 @@ async function uploadCaptions(youtube, videoId, transcripts) {
     });
     existingCaptions = response.data.items || [];
   } catch (error) {
-    console.warn(
+    log.warn(
       `  ${colors.yellow}⚠${colors.reset} Could not fetch existing captions for overriding. Proceeding with insert. (${error.message})`
     );
   }
 
   for (const lang of transcripts) {
-    if (lang.exists) {
-      console.log(`${colors.cyan}↳${colors.reset} Uploading transcript for ${lang.name}...`);
-      const transcript = fs.readFileSync(lang.path, 'utf8');
-      const isSyncRequired = lang.path.endsWith('.md');
+    if (!lang.exists) continue;
 
-      const existingTrack =
-        existingCaptions.find(
-          (c) => c.snippet.language === lang.code && c.snippet.name === lang.name
-        ) ||
-        existingCaptions.find(
-          (c) =>
-            c.snippet.language === lang.code && c.snippet.trackKind?.toLowerCase() === 'standard'
+    log.info(`${colors.cyan}↳${colors.reset} Uploading transcript for ${lang.name}...`);
+    const transcript = fs.readFileSync(lang.path, 'utf8');
+    const isSyncRequired = lang.path.endsWith('.md');
+
+    const existingTrack =
+      existingCaptions.find(
+        (c) => c.snippet.language === lang.code && c.snippet.name === lang.name
+      ) ||
+      existingCaptions.find(
+        (c) => c.snippet.language === lang.code && c.snippet.trackKind?.toLowerCase() === 'standard'
+      );
+
+    try {
+      if (existingTrack) {
+        log.info(
+          `  ${colors.cyan}↳${colors.reset} Overriding existing track: ${existingTrack.id} (${existingTrack.snippet.name || 'no name'})`
         );
-
-      try {
-        if (existingTrack) {
-          console.log(
-            `  ${colors.cyan}↳${colors.reset} Overriding existing track: ${existingTrack.id} (${existingTrack.snippet.name || 'no name'})`
-          );
-          await youtube.captions.update({
-            part: 'snippet',
-            sync: isSyncRequired,
-            requestBody: {
-              id: existingTrack.id,
-              snippet: {
-                videoId: videoId,
-                language: lang.code,
-                name: lang.name,
-                isDraft: false
-              }
-            },
-            media: {
-              mimeType: 'text/plain',
-              body: transcript
+        await youtube.captions.update({
+          part: 'snippet',
+          sync: isSyncRequired,
+          requestBody: {
+            id: existingTrack.id,
+            snippet: {
+              videoId: videoId,
+              language: lang.code,
+              name: lang.name,
+              isDraft: false
             }
-          });
-          console.log(
-            `  ${colors.green}✔${colors.reset} Successfully overridden ${lang.name} transcript.`
-          );
-        } else {
-          await youtube.captions.insert({
-            part: 'snippet',
-            sync: isSyncRequired,
-            requestBody: {
-              snippet: {
-                videoId: videoId,
-                language: lang.code,
-                name: lang.name,
-                isDraft: false
-              }
-            },
-            media: {
-              mimeType: 'text/plain',
-              body: transcript
+          },
+          media: {
+            mimeType: 'text/plain',
+            body: transcript
+          }
+        });
+        log.info(
+          `  ${colors.green}✔${colors.reset} Successfully overridden ${lang.name} transcript.`
+        );
+      } else {
+        await youtube.captions.insert({
+          part: 'snippet',
+          sync: isSyncRequired,
+          requestBody: {
+            snippet: {
+              videoId: videoId,
+              language: lang.code,
+              name: lang.name,
+              isDraft: false
             }
-          });
-          console.log(
-            `  ${colors.green}✔${colors.reset} Successfully uploaded ${lang.name} transcript.`
-          );
-        }
-      } catch (error) {
-        if (error.message.includes('duplicate')) {
-          console.warn(
-            `  ${colors.yellow}⚠${colors.reset} A ${lang.name} caption track already exists. Skipping.`
-          );
-        } else {
-          console.error(
-            `  ${colors.red}✘${colors.reset} Error uploading ${lang.name}:`,
-            error.message
-          );
-        }
+          },
+          media: {
+            mimeType: 'text/plain',
+            body: transcript
+          }
+        });
+        log.info(
+          `  ${colors.green}✔${colors.reset} Successfully uploaded ${lang.name} transcript.`
+        );
+      }
+      results.push({ code: lang.code, name: lang.name, ok: true });
+    } catch (error) {
+      if (error.message.includes('duplicate')) {
+        log.warn(
+          `  ${colors.yellow}⚠${colors.reset} A ${lang.name} caption track already exists. Skipping.`
+        );
+        results.push({ code: lang.code, name: lang.name, ok: true, skipped: true });
+      } else {
+        log.error(`  ${colors.red}✘${colors.reset} Error uploading ${lang.name}:`, error.message);
+        results.push({ code: lang.code, name: lang.name, ok: false, error: error.message });
       }
     }
   }
+
+  return results;
 }
 
 export { initYouTube, fetchVideoDetails, updateVideo, downloadExistingCaptions, uploadCaptions };

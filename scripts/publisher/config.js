@@ -3,53 +3,50 @@ import fs from 'fs';
 import { colors } from './logger.js';
 import dotenv from 'dotenv';
 import * as clackPrompts from '@clack/prompts';
+import {
+  CliError,
+  CancelledError,
+  getEpisodesDir,
+  listEpisodeFolders,
+  resolveEpisodeDir
+} from './utils.js';
 
 dotenv.config({ quiet: true });
 
+export function getCredentials() {
+  return {
+    CLIENT_ID: process.env.YOUTUBE_CLIENT_ID,
+    CLIENT_SECRET: process.env.YOUTUBE_CLIENT_SECRET,
+    REFRESH_TOKEN: process.env.YOUTUBE_REFRESH_TOKEN
+  };
+}
+
 export async function resolveConfig(options = {}) {
   const p = options.prompts || clackPrompts;
-  const args = process.argv.slice(2);
-  const isDryRun = options.dryRun !== undefined ? options.dryRun : args.includes('--dry-run');
-  const isDoctor = options.doctor !== undefined ? options.doctor : args.includes('--doctor');
+  const isDryRun = !!options.dryRun;
+  const isDoctor = !!options.doctor;
 
-  const episodesDir =
-    process.env.ANGULARIDADES_EPISODES_DIR || path.join(import.meta.dirname, '../../episodes');
+  const episodesDir = getEpisodesDir();
 
   if (!fs.existsSync(episodesDir)) {
     p.log.error('Episodes directory not found.');
-    process.exit(1);
+    throw new CliError('Episodes directory not found.');
   }
 
-  const episodeFolders = fs
-    .readdirSync(episodesDir)
-    .filter((f) => fs.lstatSync(path.join(episodesDir, f)).isDirectory() && /^\d+$/.test(f))
-    .sort((a, b) => parseInt(b) - parseInt(a)); // Newest first
+  const episodeFolders = listEpisodeFolders(episodesDir, { order: 'desc' });
 
   if (episodeFolders.length === 0) {
     p.log.error('No episodes found in the episodes directory.');
-    process.exit(1);
+    throw new CliError('No episodes found in the episodes directory.');
   }
 
   const latestEpisode = episodeFolders[0];
   let episodeInput = options.episode;
 
-  const episodeIndex = args.findIndex((arg) => arg === '--episode' || arg === '-e');
-  if (!episodeInput && episodeIndex !== -1 && args[episodeIndex + 1]) {
-    episodeInput = args[episodeIndex + 1];
-  }
-
-  if (!episodeInput) {
-    episodeInput = args.find((arg) => {
-      if (arg.startsWith('--') || arg.startsWith('-')) return false;
-      return arg === 'latest' || /^\d+$/.test(arg);
-    });
-  }
-
   if (episodeInput === 'latest') {
     episodeInput = latestEpisode;
   }
 
-  // If no episode provided, show a state-of-the-art selection menu
   if (!episodeInput) {
     const selected = await p.select({
       message: 'Select an episode to publish:',
@@ -66,17 +63,16 @@ export async function resolveConfig(options = {}) {
 
     if (p.isCancel(selected)) {
       p.cancel('Operation cancelled.');
-      process.exit(0);
+      throw new CancelledError();
     }
 
     episodeInput = selected;
   }
 
-  const episodeNumber = episodeInput.toString().padStart(4, '0');
-  const episodeDir = path.join(episodesDir, episodeNumber);
+  const { episodeNumber, episodeDir } = resolveEpisodeDir(episodesDir, episodeInput);
 
   // Protection layer for previous episodes
-  if (parseInt(episodeNumber) < parseInt(latestEpisode) && !isDryRun && !isDoctor) {
+  if (parseInt(episodeNumber, 10) < parseInt(latestEpisode, 10) && !isDryRun && !isDoctor) {
     p.log.warn(`${colors.yellow}Warning: You are about to modify an older episode.${colors.reset}`);
     const confirm = await p.confirm({
       message: `Episode ${episodeNumber} is NOT the latest one (Latest is ${latestEpisode}). Continue?`,
@@ -85,7 +81,7 @@ export async function resolveConfig(options = {}) {
 
     if (p.isCancel(confirm) || !confirm) {
       p.cancel('Operation aborted to protect previous episode.');
-      process.exit(0);
+      throw new CancelledError('Operation aborted to protect previous episode.');
     }
   }
 
@@ -93,10 +89,6 @@ export async function resolveConfig(options = {}) {
     isDryRun,
     isDoctor,
     episodeDir,
-    credentials: {
-      CLIENT_ID: process.env.YOUTUBE_CLIENT_ID,
-      CLIENT_SECRET: process.env.YOUTUBE_CLIENT_SECRET,
-      REFRESH_TOKEN: process.env.YOUTUBE_REFRESH_TOKEN
-    }
+    credentials: getCredentials()
   };
 }

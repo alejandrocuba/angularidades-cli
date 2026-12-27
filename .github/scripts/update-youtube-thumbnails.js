@@ -1,6 +1,5 @@
 import fs from 'fs';
 import path from 'path';
-import https from 'https';
 import { URL, fileURLToPath } from 'url';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -11,36 +10,26 @@ const YOUTUBE_URL = 'https://www.youtube.com/@angularidades/videos';
 const README_PATH = path.join(__dirname, '../../README.md');
 const MAX_EPISODES = 12; // Number of episode thumbnails to display in README.md
 
-// Helper to make HTTPS GET requests
-function fetch(url) {
-  return new Promise((resolve, reject) => {
-    https
-      .get(
-        url,
-        {
-          headers: {
-            'User-Agent':
-              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/115.0.0.0 Safari/537.36',
-            Accept:
-              'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8',
-            'Accept-Language': 'en-US,en;q=0.9',
-            Cookie: 'SOCS=JD8' // Bypasses YouTube/Google consent wall redirects globally
-          }
-        },
-        (res) => {
-          if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-            return fetch(res.headers.location).then(resolve).catch(reject);
-          }
-
-          let data = '';
-          res.on('data', (chunk) => {
-            data += chunk;
-          });
-          res.on('end', () => resolve(data));
-        }
-      )
-      .on('error', reject);
+// Helper to fetch HTML using native fetch with timeout
+async function fetchHtml(url) {
+  const response = await fetch(url, {
+    signal: AbortSignal.timeout(10000),
+    redirect: 'follow',
+    headers: {
+      'User-Agent':
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/115.0.0.0 Safari/537.36',
+      Accept:
+        'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8',
+      'Accept-Language': 'en-US,en;q=0.9',
+      Cookie: 'SOCS=JD8' // Bypasses YouTube/Google consent wall redirects globally
+    }
   });
+
+  if (!response.ok) {
+    throw new Error(`HTTP ${response.status} ${response.statusText} fetching ${url}`);
+  }
+
+  return response.text();
 }
 
 // Recursively find all objects that contain a videoId string of exactly 11 chars
@@ -66,7 +55,7 @@ function findVideoObjects(obj, results = []) {
 async function getYouTubeVideos() {
   try {
     console.log('Fetching YouTube videos from:', YOUTUBE_URL);
-    const html = await fetch(YOUTUBE_URL);
+    const html = await fetchHtml(YOUTUBE_URL);
     console.log('YouTube page fetched successfully. HTML length:', html.length);
 
     // Check if consent redirect happened

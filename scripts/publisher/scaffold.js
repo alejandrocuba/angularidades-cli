@@ -2,10 +2,17 @@ import fs from 'fs';
 import path from 'path';
 import * as p from '@clack/prompts';
 import { colors, printHeader, logAuthHelpNote, isOAuthError } from './logger.js';
-import { resolveConfig } from './config.js';
+import { getCredentials } from './config.js';
+import { extractVideoId } from './file-manager.js';
 import { initYouTube, downloadExistingCaptions } from './youtube-api.js';
+import {
+  CancelledError,
+  getEpisodesDir,
+  listEpisodeFolders,
+  resolveEpisodeDir,
+  isValidIsoDate
+} from './utils.js';
 
-// Fix Clack symbols for consistency: solid green for completed, outline green for active
 const green = (s) => `${colors.green}${s}${colors.reset}`;
 const blue = (s) => `${colors.blue}${s}${colors.reset}`;
 
@@ -19,32 +26,30 @@ const symbols = {
   S_BAR_END: green('└')
 };
 
-async function scaffoldEpisode(predefinedEpisodeNumber) {
+async function scaffoldEpisode(predefinedEpisodeNumber, options = {}) {
+  const prompts = options.prompts || p;
+  const youtubeApi = options.youtubeApi || { initYouTube, downloadExistingCaptions };
+  const credentials = options.credentials || getCredentials();
+
   printHeader('Angularidades: Create New Episode Scaffolding');
 
-  const episodesDir =
-    process.env.ANGULARIDADES_EPISODES_DIR || path.join(import.meta.dirname, '../../episodes');
-  const folders = fs
-    .readdirSync(episodesDir)
-    .filter((f) => fs.lstatSync(path.join(episodesDir, f)).isDirectory() && /^\d+$/.test(f))
-    .map((f) => parseInt(f))
-    .sort((a, b) => a - b);
+  const episodesDir = getEpisodesDir();
+  fs.mkdirSync(episodesDir, { recursive: true });
+  const folders = listEpisodeFolders(episodesDir, { order: 'asc' }).map((f) => parseInt(f, 10));
 
   const lastEpisode = folders.length > 0 ? folders[folders.length - 1] : 0;
   const nextEpisodeProposed = (lastEpisode + 1).toString().padStart(4, '0');
 
-  let episodeNumber;
+  let episodeInput = predefinedEpisodeNumber;
 
-  if (predefinedEpisodeNumber) {
-    episodeNumber = predefinedEpisodeNumber.toString().padStart(4, '0');
-  } else {
-    const episodeNumberInput = await p.text({
+  if (!episodeInput) {
+    const episodeNumberInput = await prompts.text({
       message: 'Enter the episode number:',
       placeholder: nextEpisodeProposed.replace(/^0+/, ''),
       initialValue: nextEpisodeProposed.replace(/^0+/, ''),
       validate(value) {
         if (!value || !/^\d+$/.test(value)) return 'Please enter a valid number.';
-        const num = parseInt(value);
+        const num = parseInt(value, 10);
         const paddedValue = value.toString().padStart(4, '0');
         if (folders.includes(num)) return `Episode ${paddedValue} already exists.`;
         if (num <= lastEpisode)
@@ -52,29 +57,30 @@ async function scaffoldEpisode(predefinedEpisodeNumber) {
       }
     });
 
-    if (p.isCancel(episodeNumberInput)) {
-      p.cancel('Operation cancelled.');
-      process.exit(0);
+    if (prompts.isCancel(episodeNumberInput)) {
+      prompts.cancel('Operation cancelled.');
+      throw new CancelledError();
     }
 
-    const num = parseInt(episodeNumberInput);
-    episodeNumber = num.toString().padStart(4, '0');
+    const num = parseInt(episodeNumberInput, 10);
+    episodeInput = num;
 
-    // Gap validation
     if (num > lastEpisode + 1) {
-      const confirmGap = await p.confirm({
+      const confirmGap = await prompts.confirm({
         message: `${colors.yellow}⚠ Warning: Episode ${num} creates a gap (Last episode was ${lastEpisode}). Is this intentional?${colors.reset}`,
         initialValue: false
       });
 
-      if (!confirmGap || p.isCancel(confirmGap)) {
-        p.cancel('Operation cancelled. Please use the next sequential number.');
-        process.exit(0);
+      if (!confirmGap || prompts.isCancel(confirmGap)) {
+        prompts.cancel('Operation cancelled. Please use the next sequential number.');
+        throw new CancelledError();
       }
     }
   }
 
-  const titleTopic = await p.text({
+  const { episodeNumber, episodeDir: newEpisodeDir } = resolveEpisodeDir(episodesDir, episodeInput);
+
+  const titleTopic = await prompts.text({
     message: 'Enter the episode topic (for the title):',
     placeholder: 'Episode topic',
     validate(value) {
@@ -82,14 +88,13 @@ async function scaffoldEpisode(predefinedEpisodeNumber) {
     }
   });
 
-  if (p.isCancel(titleTopic)) {
-    p.cancel('Operation cancelled.');
-    process.exit(0);
+  if (prompts.isCancel(titleTopic)) {
+    prompts.cancel('Operation cancelled.');
+    throw new CancelledError();
   }
 
-  // Guest Collection Loop
   const guests = [];
-  let currentGuest = await p.text({
+  const currentGuest = await prompts.text({
     message: 'If there are guests, enter the first guest name:',
     placeholder: 'Guest name',
     validate(value) {
@@ -97,155 +102,149 @@ async function scaffoldEpisode(predefinedEpisodeNumber) {
     }
   });
 
-  if (p.isCancel(currentGuest)) {
-    p.cancel('Operation cancelled.');
-    process.exit(0);
+  if (prompts.isCancel(currentGuest)) {
+    prompts.cancel('Operation cancelled.');
+    throw new CancelledError();
   }
 
   if (currentGuest && currentGuest.trim() !== '') {
     guests.push(currentGuest.trim());
 
     while (true) {
-      let nextGuest = await p.text({
+      const nextGuest = await prompts.text({
         message: 'Enter another guest name (or press Enter to finish):',
         placeholder: 'Next guest...'
       });
 
-      if (p.isCancel(nextGuest)) break;
+      if (prompts.isCancel(nextGuest)) break;
       if (!nextGuest || nextGuest.trim() === '') break;
       guests.push(nextGuest.trim());
     }
   }
 
-  const isVideoUploaded = await p.confirm({
+  const isVideoUploaded = await prompts.confirm({
     message: 'Is the YouTube video already uploaded/recorded?',
     initialValue: true
   });
 
-  if (p.isCancel(isVideoUploaded)) {
-    p.cancel('Operation cancelled.');
-    process.exit(0);
+  if (prompts.isCancel(isVideoUploaded)) {
+    prompts.cancel('Operation cancelled.');
+    throw new CancelledError();
   }
 
   let videoId = null;
 
   if (isVideoUploaded) {
-    const youtubeUrl = await p.text({
+    const youtubeUrl = await prompts.text({
       message: 'Enter the YouTube Video URL:',
       placeholder: 'https://www.youtube.com/watch?v=...',
       validate(value) {
         if (!value) return 'URL is required.';
-        const regExp = /^.*(youtu.be\/|v\/|u\/\w\/|embed\/|watch\?v=|&v=)([^#&?]*).*/;
-        const match = value.match(regExp);
-        if (!match || !match[2] || match[2].length !== 11) return 'Invalid YouTube URL.';
+        if (!extractVideoId(value)) return 'Invalid YouTube URL.';
       }
     });
 
-    if (p.isCancel(youtubeUrl)) {
-      p.cancel('Operation cancelled.');
-      process.exit(0);
+    if (prompts.isCancel(youtubeUrl)) {
+      prompts.cancel('Operation cancelled.');
+      throw new CancelledError();
     }
 
-    const regExp = /^.*(youtu.be\/|v\/|u\/\w\/|embed\/|watch\?v=|&v=)([^#&?]*).*/;
-    videoId = youtubeUrl.match(regExp)[2];
+    videoId = extractVideoId(youtubeUrl);
   }
 
   const today = new Date().toISOString().split('T')[0];
-  const recordingDate = await p.text({
+  const recordingDate = await prompts.text({
     message: 'Enter the recording date:',
     placeholder: today,
     initialValue: today,
     validate(value) {
-      if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value))
-        return 'Please enter a date in YYYY-MM-DD format.';
+      if (!isValidIsoDate(value)) {
+        return 'Please enter a valid calendar date in YYYY-MM-DD format.';
+      }
     }
   });
 
-  if (p.isCancel(recordingDate)) {
-    p.cancel('Operation cancelled.');
-    process.exit(0);
+  if (prompts.isCancel(recordingDate)) {
+    prompts.cancel('Operation cancelled.');
+    throw new CancelledError();
   }
 
-  const s = p.spinner();
+  const s = prompts.spinner();
   s.start('Generating directories and files...');
 
-  const newEpisodeDir = path.join(episodesDir, episodeNumber);
   const subDirs = ['0_planner', '1_recording', '2_publisher'];
 
   fs.mkdirSync(newEpisodeDir, { recursive: true });
   subDirs.forEach((dir) => fs.mkdirSync(path.join(newEpisodeDir, dir), { recursive: true }));
   s.stop('Directories and metadata ready', symbols.S_SUCCESS);
 
-  // Format titles
-  const displayNum = parseInt(episodeNumber);
+  const displayNum = parseInt(episodeNumber, 10);
   const titleEs =
     guests.length > 0
       ? `${titleTopic} con ${guests.join(', ')} - Angularidades #${displayNum}`
       : `${titleTopic} - Angularidades #${displayNum}`;
 
-  // Create metadata.json
-  const metadata = {
-    recordingDate: recordingDate
-  };
+  const metadata = { recordingDate };
   if (videoId) {
     metadata.videoId = videoId;
   }
-  fs.writeFileSync(path.join(newEpisodeDir, 'metadata.json'), JSON.stringify(metadata, null, 2));
-
-  // Create working title file
+  fs.writeFileSync(
+    path.join(newEpisodeDir, 'metadata.json'),
+    JSON.stringify(metadata, null, 2) + '\n'
+  );
   fs.writeFileSync(path.join(newEpisodeDir, '2_publisher', 'youtube_title_es.txt'), titleEs);
 
-  console.log(''); // Visual spacing
+  console.log('');
 
   if (isVideoUploaded) {
     s.start(`${colors.cyan}Connecting to YouTube to fetch recording data...${colors.reset}`);
 
     try {
-      const config = await resolveConfig();
-      const hasFullAuth =
-        config.credentials.CLIENT_ID &&
-        config.credentials.CLIENT_SECRET &&
-        config.credentials.REFRESH_TOKEN;
+      const hasFullAuth = !!(
+        credentials.CLIENT_ID &&
+        credentials.CLIENT_SECRET &&
+        credentials.REFRESH_TOKEN
+      );
 
       if (hasFullAuth) {
-        const youtube = initYouTube(config.credentials);
+        const youtube = youtubeApi.initYouTube(credentials);
         s.message('Downloading captions from YouTube...');
-        await downloadExistingCaptions(youtube, videoId, newEpisodeDir, false, false);
+        await youtubeApi.downloadExistingCaptions(youtube, videoId, newEpisodeDir, false, false);
         s.stop('YouTube download finished', symbols.S_SUCCESS);
-        p.log.success('Scaffolding created and YouTube captions downloaded.');
+        prompts.log.success('Scaffolding created and YouTube captions downloaded.');
       } else {
         s.stop('YouTube skipped');
-        p.log.warn(
+        prompts.log.warn(
           'Scaffolding created, but YouTube captions skipped (Missing OAuth credentials).'
         );
-        logAuthHelpNote(p);
+        logAuthHelpNote(prompts);
       }
     } catch (error) {
       s.stop('YouTube error');
-      p.log.error(`Scaffolding created, but failed to fetch captions: ${error.message}`);
+      prompts.log.error(`Scaffolding created, but failed to fetch captions: ${error.message}`);
       if (isOAuthError(error)) {
-        logAuthHelpNote(p);
+        logAuthHelpNote(prompts);
       }
     }
   } else {
-    p.log.success('Scaffolding created for planning phase.');
+    prompts.log.success('Scaffolding created for planning phase.');
   }
 
-  console.log(''); // Visual spacing
+  console.log('');
 
   if (isVideoUploaded) {
-    p.log.info(`${colors.bold}Ready for Processing${colors.reset}`);
-    p.note(
+    prompts.log.info(`${colors.bold}Ready for Processing${colors.reset}`);
+    prompts.note(
       `Next steps:\n` +
         `1. ${colors.bold}AI Processing${colors.reset}: Instruct the @publisher AI Agent to process the episode.\n` +
         `2. ${colors.bold}Diagnostics${colors.reset}: Run 'angularidades doctor ${episodeNumber}' to check everything.\n` +
-        `3. ${colors.bold}Dry Run${colors.reset}: Run 'angularidades dry-run ${episodeNumber}' to preview the payload.\n` +
+        `3. ${colors.bold}Dry Run${colors.reset}: Run 'angularidades publish ${episodeNumber} --dry-run' to preview the payload.\n` +
         `4. ${colors.bold}Publishing${colors.reset}: Run 'angularidades publish ${episodeNumber}' to publish.`,
       ''
     );
   } else {
-    p.log.info(`${colors.bold}Ready for Planning${colors.reset}`);
-    p.note(
+    prompts.log.info(`${colors.bold}Ready for Planning${colors.reset}`);
+    prompts.note(
       `Next steps:\n` +
         `1. ${colors.bold}Planning${colors.reset}: Instruct the @planner AI Agent to help you plan the episode questions and structure.\n` +
         `2. ${colors.bold}Recording${colors.reset}: Record the episode following the plan.\n` +
@@ -255,7 +254,8 @@ async function scaffoldEpisode(predefinedEpisodeNumber) {
     );
   }
 
-  p.outro(`${colors.green}Disfruta el proceso!${colors.reset}`);
+  prompts.outro(`${colors.green}Disfruta el proceso!${colors.reset}`);
+  return { episodeNumber, episodeDir: newEpisodeDir, metadata };
 }
 
 export { scaffoldEpisode };
