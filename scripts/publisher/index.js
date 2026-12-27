@@ -1,24 +1,16 @@
-import { fileURLToPath } from 'url';
 import { runAuthHelper } from '../auth-helper.js';
 import * as clackPrompts from '@clack/prompts';
 import { resolveConfig } from './config.js';
-import {
-  colors,
-  logDoctor,
-  printHeader,
-  logLevel,
-  logAuthHelpNote,
-  isOAuthError
-} from './logger.js';
+import { colors, log, logDoctor, printHeader, logAuthHelpNote, isOAuthError } from './logger.js';
 import { getEpisodeData, getLocalTranscripts } from './file-manager.js';
 import * as defaultYoutubeApi from './youtube-api.js';
+import { CliError, CancelledError, isValidIsoDate, isMain } from './utils.js';
 
 async function publishEpisode(options = {}) {
   const youtubeApi = options.youtubeApi || defaultYoutubeApi;
   const p = options.prompts || clackPrompts;
-  const args = process.argv.slice(2);
-  const isDoctor = options.doctor !== undefined ? options.doctor : args.includes('--doctor');
-  const isDryRun = options.dryRun !== undefined ? options.dryRun : args.includes('--dry-run');
+  const isDoctor = !!options.doctor;
+  const isDryRun = !!options.dryRun;
 
   let modeTitle = 'Angularidades: YouTube Publisher';
   if (isDoctor) modeTitle += ' Doctor';
@@ -29,20 +21,21 @@ async function publishEpisode(options = {}) {
   const config = await resolveConfig(options);
   const { episodeDir, credentials } = config;
 
-  if (logLevel.verbose) {
-    console.log(`[DEBUG] Loaded Config:`, { episodeDir, isDryRun, isDoctor });
-    console.log(`[DEBUG] YouTube Credentials:`, {
-      clientId: !!credentials.CLIENT_ID,
-      clientSecret: !!credentials.CLIENT_SECRET,
-      refreshToken: !!credentials.REFRESH_TOKEN
-    });
-  }
+  log.debug('Loaded Config:', { episodeDir, isDryRun, isDoctor });
+  log.debug('YouTube Credentials:', {
+    clientId: !!credentials.CLIENT_ID,
+    clientSecret: !!credentials.CLIENT_SECRET,
+    refreshToken: !!credentials.REFRESH_TOKEN
+  });
 
   const { metadata, videoId, titleEs, titleEn, descriptionEs, descriptionEn, tags } =
     await getEpisodeData(episodeDir, logDoctor, isDoctor);
 
-  const hasFullAuth =
-    credentials.CLIENT_ID && credentials.CLIENT_SECRET && credentials.REFRESH_TOKEN;
+  const hasFullAuth = !!(
+    credentials.CLIENT_ID &&
+    credentials.CLIENT_SECRET &&
+    credentials.REFRESH_TOKEN
+  );
 
   if (isDoctor) {
     logDoctor(hasFullAuth, 'YouTube OAuth2 credentials in environment');
@@ -56,33 +49,30 @@ async function publishEpisode(options = {}) {
   if (!hasFullAuth) {
     if (isDryRun || isDoctor) {
       if (!isDoctor)
-        console.warn('Warning: Running offline dry-run because OAuth credentials are missing.');
+        log.warn('Warning: Running offline dry-run because OAuth credentials are missing.');
       if (isDryRun && !isDoctor) {
-        console.log(`${colors.cyan}${colors.bold}--- DRY RUN PAYLOAD (Offline) ---${colors.reset}`);
-        console.log('Video ID:', videoId);
-        console.log('Tags:', tags);
-        console.log('Recording Date:', metadata.recordingDate);
-        console.log('Description (ES):\n', descriptionEs);
-        console.log('Description (EN):\n', descriptionEn);
-        console.log(
-          `${colors.cyan}${colors.bold}---------------------------------${colors.reset}\n`
-        );
+        log.info(`${colors.cyan}${colors.bold}--- DRY RUN PAYLOAD (Offline) ---${colors.reset}`);
+        log.info('Video ID:', videoId);
+        log.info('Tags:', tags);
+        log.info('Recording Date:', metadata.recordingDate);
+        log.info('Description (ES):\n', descriptionEs);
+        log.info('Description (EN):\n', descriptionEn);
+        log.info(`${colors.cyan}${colors.bold}---------------------------------${colors.reset}\n`);
 
         transcripts.forEach((lang) => {
           if (lang.exists) {
-            console.log(
+            log.info(
               `${colors.cyan}↳${colors.reset} [DRY RUN] Would upload transcript: ${lang.file} for language: ${lang.code}`
             );
           }
         });
-        console.log(`\n${colors.bold}✨ Offline dry run complete.${colors.reset}\n`);
+        log.info(`\n${colors.bold}✨ Offline dry run complete.${colors.reset}\n`);
       }
       return;
-    } else {
-      console.error('Error: Missing YouTube OAuth2 credentials in environment variables.');
-      logAuthHelpNote(p);
-      process.exit(1);
     }
+    log.error('Error: Missing YouTube OAuth2 credentials in environment variables.');
+    logAuthHelpNote(p);
+    throw new CliError('Missing YouTube OAuth2 credentials in environment variables.');
   }
 
   const youtube = youtubeApi.initYouTube(credentials);
@@ -94,7 +84,7 @@ async function publishEpisode(options = {}) {
     await youtubeApi.downloadExistingCaptions(youtube, videoId, episodeDir, isDoctor, isDryRun);
 
     if (isDoctor) {
-      console.log(`\n${colors.bold}✨ Doctor check complete.${colors.reset}\n`);
+      log.info(`\n${colors.bold}✨ Doctor check complete.${colors.reset}\n`);
       return;
     }
 
@@ -119,39 +109,53 @@ async function publishEpisode(options = {}) {
     }
 
     if (metadata.recordingDate) {
+      if (!isValidIsoDate(metadata.recordingDate)) {
+        throw new CliError(
+          `Invalid recordingDate "${metadata.recordingDate}" in metadata.json. Expected YYYY-MM-DD.`
+        );
+      }
       updatePayload.recordingDetails = {
-        recordingDate: new Date(metadata.recordingDate).toISOString()
+        recordingDate: new Date(`${metadata.recordingDate}T00:00:00.000Z`).toISOString()
       };
     }
 
     if (isDryRun) {
-      console.log(
+      log.info(
         `${colors.cyan}${colors.bold}--- DRY RUN PAYLOAD (Authenticated) ---${colors.reset}`
       );
-      console.log(JSON.stringify(updatePayload, null, 2));
-      console.log(
+      log.info(JSON.stringify(updatePayload, null, 2));
+      log.info(
         `${colors.cyan}${colors.bold}---------------------------------------${colors.reset}\n`
       );
-      console.log(
+      log.info(
         `${colors.green}✔${colors.reset} Dry run complete. No changes were pushed to YouTube.`
       );
 
       transcripts.forEach((lang) => {
         if (lang.exists) {
-          console.log(
+          log.info(
             `${colors.cyan}↳${colors.reset} [DRY RUN] Would upload transcript: ${lang.file} for language: ${lang.code}`
           );
         }
       });
-      console.log(`\n${colors.bold}✨ Dry run complete.${colors.reset}\n`);
+      log.info(`\n${colors.bold}✨ Dry run complete.${colors.reset}\n`);
       return;
     }
 
     await youtubeApi.updateVideo(youtube, videoId, updatePayload);
-    await youtubeApi.uploadCaptions(youtube, videoId, transcripts);
+    const captionResults = (await youtubeApi.uploadCaptions(youtube, videoId, transcripts)) || [];
+    const failedCaptions = captionResults.filter((r) => !r.ok);
 
-    console.log(`\n${colors.bold}✨ Publishing complete.${colors.reset}\n`);
+    if (failedCaptions.length > 0) {
+      const summary = failedCaptions.map((f) => `${f.name}: ${f.error}`).join('; ');
+      throw new CliError(`Video updated, but caption upload failed (${summary}).`);
+    }
+
+    log.info(`\n${colors.bold}✨ Publishing complete.${colors.reset}\n`);
   } catch (error) {
+    if (error instanceof CliError) {
+      throw error;
+    }
     const isAuthErr = isOAuthError(error);
     if (isDoctor) {
       logDoctor(false, `YouTube API check failed: ${error.message}`);
@@ -164,27 +168,29 @@ async function publishEpisode(options = {}) {
         });
 
         if (confirmAuth && !p.isCancel(confirmAuth)) {
-          console.log('');
+          log.info('');
           await runAuthHelper(p);
-        } else {
-          p.cancel(
-            `Operation cancelled. Please run the auth helper script later to retrieve a new token:\n   ${colors.cyan}${colors.bold}node scripts/auth-helper.js${colors.reset}`
-          );
-          process.exit(1);
+          return;
         }
+        p.cancel(
+          `Operation cancelled. Please run the auth helper script later to retrieve a new token:\n   ${colors.cyan}${colors.bold}node scripts/auth-helper.js${colors.reset}`
+        );
+        throw new CancelledError();
       }
     } else {
-      console.error('Error updating YouTube video:', error.message);
+      log.error('Error updating YouTube video:', error.message);
       if (isAuthErr) {
         logAuthHelpNote(p);
       }
     }
-    process.exit(1);
+    throw new CliError(error.message);
   }
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (isMain(import.meta.url)) {
   publishEpisode().catch((err) => {
+    if (err instanceof CancelledError) process.exit(0);
+    if (err instanceof CliError) process.exit(err.exitCode);
     console.error('Error:', err);
     process.exit(1);
   });

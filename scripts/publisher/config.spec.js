@@ -3,6 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import * as p from '@clack/prompts';
 import { resolveConfig } from './config.js';
+import { CancelledError } from './utils.js';
 
 vi.mock('@clack/prompts', () => {
   const select = vi.fn();
@@ -30,28 +31,22 @@ vi.mock('@clack/prompts', () => {
 });
 
 describe('config', () => {
-  let originalArgv;
-  let originalExit;
   let originalEnv;
 
   beforeEach(() => {
-    originalArgv = process.argv;
-    originalExit = process.exit;
     originalEnv = { ...process.env };
-    process.exit = vi.fn();
     vi.restoreAllMocks();
+    vi.clearAllMocks();
   });
 
   afterEach(() => {
-    process.argv = originalArgv;
-    process.exit = originalExit;
     process.env = originalEnv;
   });
 
   test('should resolve configuration with explicit options override (no interactive prompts)', async () => {
     const mockEpisodesDir = path.join(import.meta.dirname, '../../episodes');
 
-    vi.spyOn(fs, 'existsSync').mockImplementation((p) => p.startsWith(mockEpisodesDir));
+    vi.spyOn(fs, 'existsSync').mockImplementation((target) => target.startsWith(mockEpisodesDir));
     vi.spyOn(fs, 'readdirSync').mockReturnValue(['0088', '0089']);
     vi.spyOn(fs, 'lstatSync').mockReturnValue({ isDirectory: () => true });
 
@@ -65,13 +60,12 @@ describe('config', () => {
     expect(config.isDryRun).toBe(true);
     expect(config.isDoctor).toBe(false);
     expect(config.episodeDir).toContain('0089');
-    expect(process.exit).not.toHaveBeenCalled();
   });
 
   test('should resolve "latest" to the highest numbered directory', async () => {
     const mockEpisodesDir = path.join(import.meta.dirname, '../../episodes');
 
-    vi.spyOn(fs, 'existsSync').mockImplementation((p) => p.startsWith(mockEpisodesDir));
+    vi.spyOn(fs, 'existsSync').mockImplementation((target) => target.startsWith(mockEpisodesDir));
     vi.spyOn(fs, 'readdirSync').mockReturnValue(['0088', '0090', '0089']);
     vi.spyOn(fs, 'lstatSync').mockReturnValue({ isDirectory: () => true });
 
@@ -84,13 +78,12 @@ describe('config', () => {
 
     expect(config.isDoctor).toBe(true);
     expect(config.episodeDir).toContain('0090');
-    expect(process.exit).not.toHaveBeenCalled();
   });
 
   test('should prompt with select menu if episode is not provided', async () => {
     const mockEpisodesDir = path.join(import.meta.dirname, '../../episodes');
 
-    vi.spyOn(fs, 'existsSync').mockImplementation((p) => p.startsWith(mockEpisodesDir));
+    vi.spyOn(fs, 'existsSync').mockImplementation((target) => target.startsWith(mockEpisodesDir));
     vi.spyOn(fs, 'readdirSync').mockReturnValue(['0089']);
     vi.spyOn(fs, 'lstatSync').mockReturnValue({ isDirectory: () => true });
 
@@ -104,32 +97,32 @@ describe('config', () => {
 
     expect(p.select).toHaveBeenCalled();
     expect(config.episodeDir).toContain('0089');
-    expect(process.exit).not.toHaveBeenCalled();
   });
 
-  test('should exit if select menu is cancelled', async () => {
+  test('should throw CancelledError if select menu is cancelled', async () => {
     const mockEpisodesDir = path.join(import.meta.dirname, '../../episodes');
 
-    vi.spyOn(fs, 'existsSync').mockImplementation((p) => p.startsWith(mockEpisodesDir));
+    vi.spyOn(fs, 'existsSync').mockImplementation((target) => target.startsWith(mockEpisodesDir));
     vi.spyOn(fs, 'readdirSync').mockReturnValue(['0089']);
     vi.spyOn(fs, 'lstatSync').mockReturnValue({ isDirectory: () => true });
 
     p.select.mockResolvedValue('__CANCEL__');
 
-    await resolveConfig({
-      dryRun: true,
-      doctor: false,
-      prompts: p
-    });
+    await expect(
+      resolveConfig({
+        dryRun: true,
+        doctor: false,
+        prompts: p
+      })
+    ).rejects.toBeInstanceOf(CancelledError);
 
     expect(p.cancel).toHaveBeenCalled();
-    expect(process.exit).toHaveBeenCalledWith(0);
   });
 
   test('should warn and prompt if modifying an older episode (not dryRun, not doctor)', async () => {
     const mockEpisodesDir = path.join(import.meta.dirname, '../../episodes');
 
-    vi.spyOn(fs, 'existsSync').mockImplementation((p) => p.startsWith(mockEpisodesDir));
+    vi.spyOn(fs, 'existsSync').mockImplementation((target) => target.startsWith(mockEpisodesDir));
     vi.spyOn(fs, 'readdirSync').mockReturnValue(['0090', '0089']);
     vi.spyOn(fs, 'lstatSync').mockReturnValue({ isDirectory: () => true });
 
@@ -144,27 +137,27 @@ describe('config', () => {
 
     expect(p.confirm).toHaveBeenCalled();
     expect(config.episodeDir).toContain('0089');
-    expect(process.exit).not.toHaveBeenCalled();
   });
 
-  test('should abort and exit if older episode warning prompt is rejected', async () => {
+  test('should throw CancelledError if older episode warning prompt is rejected', async () => {
     const mockEpisodesDir = path.join(import.meta.dirname, '../../episodes');
 
-    vi.spyOn(fs, 'existsSync').mockImplementation((p) => p.startsWith(mockEpisodesDir));
+    vi.spyOn(fs, 'existsSync').mockImplementation((target) => target.startsWith(mockEpisodesDir));
     vi.spyOn(fs, 'readdirSync').mockReturnValue(['0090', '0089']);
     vi.spyOn(fs, 'lstatSync').mockReturnValue({ isDirectory: () => true });
 
     p.confirm.mockResolvedValue(false);
 
-    await resolveConfig({
-      episode: '89',
-      dryRun: false,
-      doctor: false,
-      prompts: p
-    });
+    await expect(
+      resolveConfig({
+        episode: '89',
+        dryRun: false,
+        doctor: false,
+        prompts: p
+      })
+    ).rejects.toBeInstanceOf(CancelledError);
 
     expect(p.confirm).toHaveBeenCalled();
     expect(p.cancel).toHaveBeenCalled();
-    expect(process.exit).toHaveBeenCalledWith(0);
   });
 });

@@ -3,6 +3,7 @@ import fs from 'fs';
 import * as p from '@clack/prompts';
 import { scaffoldEpisode } from '../scripts/publisher/scaffold.js';
 import { publishEpisode } from '../scripts/publisher/index.js';
+import { CancelledError } from '../scripts/publisher/utils.js';
 import { main } from './cli.js';
 
 vi.mock('googleapis', () => ({
@@ -70,18 +71,15 @@ vi.mock('../scripts/publisher/index.js', () => ({
 
 describe('cli', () => {
   let originalArgv;
-  let originalExit;
 
   beforeEach(() => {
     originalArgv = process.argv;
-    originalExit = process.exit;
-    process.exit = vi.fn();
     vi.restoreAllMocks();
+    vi.clearAllMocks();
   });
 
   afterEach(() => {
     process.argv = originalArgv;
-    process.exit = originalExit;
   });
 
   test('should trigger interactive menu when run with no arguments', async () => {
@@ -89,7 +87,6 @@ describe('cli', () => {
     p.select.mockResolvedValue('scaffold');
 
     await main();
-    await new Promise((resolve) => setTimeout(resolve, 50));
 
     expect(p.intro).toHaveBeenCalled();
     expect(p.select).toHaveBeenCalled();
@@ -98,11 +95,9 @@ describe('cli', () => {
 
   test('should execute publish subcommand when publish command is run', async () => {
     process.argv = ['node', 'cli.js', 'publish', '89'];
-
     vi.spyOn(fs, 'existsSync').mockReturnValue(true);
 
     await main();
-    await new Promise((resolve) => setTimeout(resolve, 50));
 
     expect(publishEpisode).toHaveBeenCalledWith({
       episode: '0089',
@@ -113,23 +108,19 @@ describe('cli', () => {
 
   test('should trigger scaffold confirmation if publish target episode does not exist', async () => {
     process.argv = ['node', 'cli.js', 'publish', '89'];
+    vi.spyOn(fs, 'existsSync').mockReturnValue(false);
+    p.confirm.mockResolvedValue(true);
 
-    vi.spyOn(fs, 'existsSync').mockReturnValue(false); // Episode folder does not exist
-    p.confirm.mockResolvedValue(true); // Accept scaffolding prompt
-
-    await main();
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await expect(main()).rejects.toBeInstanceOf(CancelledError);
 
     expect(p.confirm).toHaveBeenCalled();
     expect(scaffoldEpisode).toHaveBeenCalledWith('0089');
-    expect(process.exit).toHaveBeenCalledWith(0);
   });
 
   test('should execute doctor subcommand when doctor command is run', async () => {
     process.argv = ['node', 'cli.js', 'doctor', 'latest'];
 
     await main();
-    await new Promise((resolve) => setTimeout(resolve, 50));
 
     expect(publishEpisode).toHaveBeenCalledWith({
       episode: 'latest',

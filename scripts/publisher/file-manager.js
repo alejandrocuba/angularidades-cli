@@ -1,9 +1,11 @@
 import fs from 'fs';
 import path from 'path';
 import * as p from '@clack/prompts';
+import { log } from './logger.js';
+import { CliError, CancelledError, validateMetadata } from './utils.js';
 
 export function extractVideoId(input) {
-  if (!input) return null;
+  if (!input || typeof input !== 'string') return null;
   const trimmed = input.trim();
   const regExp = /^.*(youtu.be\/|v\/|u\/\w\/|embed\/|watch\?v=|&v=)([^#&?]*).*/;
   const match = trimmed.match(regExp);
@@ -15,17 +17,34 @@ export async function getEpisodeData(episodeDir, logDoctor, isDoctor) {
   const metadataPath = path.join(episodeDir, 'metadata.json');
 
   if (!fs.existsSync(metadataPath)) {
-    if (isDoctor) logDoctor(false, `metadata.json found in ${episodeDir}`);
-    else console.error(`Error: metadata.json not found in ${episodeDir}`);
-    process.exit(1);
+    const message = `metadata.json not found in ${episodeDir}`;
+    if (isDoctor) logDoctor(false, message);
+    throw new CliError(message);
   }
   if (isDoctor) logDoctor(true, `metadata.json found in ${episodeDir}`);
 
-  const metadata = JSON.parse(fs.readFileSync(metadataPath, 'utf8'));
+  let metadata;
+  try {
+    metadata = JSON.parse(fs.readFileSync(metadataPath, 'utf8'));
+  } catch (err) {
+    const message = `Failed to parse metadata.json: ${err.message}`;
+    if (isDoctor) logDoctor(false, message);
+    throw new CliError(message);
+  }
+
+  const schemaCheck = validateMetadata(metadata);
+  if (!schemaCheck.valid) {
+    const summary = schemaCheck.errors.join(' ');
+    if (isDoctor) {
+      schemaCheck.errors.forEach((msg) => logDoctor(false, msg));
+    }
+    throw new CliError(`Invalid metadata.json: ${summary}`);
+  }
+
   let videoId = extractVideoId(metadata.videoId);
 
   if (!videoId) {
-    if (isDoctor) logDoctor(false, `videoId found in metadata`);
+    if (isDoctor) logDoctor(false, 'videoId found in metadata');
 
     const input = await p.text({
       message: 'Enter the YouTube Video ID (or URL):',
@@ -37,10 +56,7 @@ export async function getEpisodeData(episodeDir, logDoctor, isDoctor) {
     });
 
     if (p.isCancel(input) || !input || !input.trim()) {
-      if (!isDoctor) {
-        console.error(`Error: videoId not found in ${metadataPath}.`);
-      }
-      process.exit(1);
+      throw new CancelledError(`videoId not found in ${metadataPath}.`);
     }
 
     videoId = extractVideoId(input);
@@ -70,13 +86,13 @@ export async function getEpisodeData(episodeDir, logDoctor, isDoctor) {
   const descriptionPathEs = path.join(episodeDir, '2_publisher', 'youtube_description_es.md');
   if (fs.existsSync(descriptionPathEs)) descriptionEs = fs.readFileSync(descriptionPathEs, 'utf8');
   else if (!isDoctor)
-    console.warn(`Warning: youtube_description_es.md not found in ${episodeDir}/2_publisher/`);
+    log.warn(`Warning: youtube_description_es.md not found in ${episodeDir}/2_publisher/`);
 
   let descriptionEn = '';
   const descriptionPathEn = path.join(episodeDir, '2_publisher', 'youtube_description_en.md');
   if (fs.existsSync(descriptionPathEn)) descriptionEn = fs.readFileSync(descriptionPathEn, 'utf8');
   else if (!isDoctor)
-    console.warn(`Warning: youtube_description_en.md not found in ${episodeDir}/2_publisher/`);
+    log.warn(`Warning: youtube_description_en.md not found in ${episodeDir}/2_publisher/`);
 
   let tags = [];
   const tagsPath = path.join(episodeDir, '2_publisher', 'youtube_tags.txt');
