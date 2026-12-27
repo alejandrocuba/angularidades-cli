@@ -9,14 +9,47 @@ on:
       - reopened
 
 permissions:
-  pull-requests: read
+  pull-requests: write
 
 jobs:
   validate:
     name: Validate PR Title (SemVer)
     runs-on: ubuntu-latest
     steps:
-      - uses: amannn/action-semantic-pull-request@v5
+      - name: Auto-normalize branch-style PR title
+        if: >-
+          github.event.action == 'opened' &&
+          github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          node -e '
+            const title = process.env.PR_TITLE || "";
+            const match = title.match(/^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)\/(.+)$/i);
+            if (!match) process.exit(0);
+            const normalized = `${match[1].toLowerCase()}: ${match[2].trim()}`;
+            fetch(`https://api.github.com/repos/${process.env.GH_REPO}/pulls/${process.env.PR_NUMBER}`, {
+              method: "PATCH",
+              headers: {
+                Authorization: `Bearer ${process.env.GH_TOKEN}`,
+                Accept: "application/vnd.github+json",
+                "Content-Type": "application/json",
+                "User-Agent": "pr-title-check"
+              },
+              body: JSON.stringify({ title: normalized })
+            }).then(async (res) => {
+              if (!res.ok) {
+                console.error(await res.text());
+                process.exit(1);
+              }
+              console.log(`Normalized PR title -> "${normalized}"`);
+            });
+          '
+
+      - uses: amannn/action-semantic-pull-request@66e72920af32222769c386d81f89656ebcb6d6d5 # v6
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
