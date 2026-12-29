@@ -10,6 +10,10 @@ permissions:
   contents: write
   pull-requests: write
 
+concurrency:
+  group: 'release-please'
+  cancel-in-progress: false
+
 jobs:
   release-please:
     name: Release & Version Bump
@@ -39,12 +43,27 @@ jobs:
           gh pr merge "$PR_NUMBER" --repo "$GH_REPO" --auto --squash
 
           merged="false"
-          for i in $(seq 1 36); do
-            state="$(gh pr view "$PR_NUMBER" --repo "$GH_REPO" --json state --jq '.state')"
+          for i in $(seq 1 60); do
+            pr_info="$(gh pr view "$PR_NUMBER" --repo "$GH_REPO" --json state,mergeStateStatus)"
+            state="$(printf '%s' "$pr_info" | jq -r '.state')"
+            merge_state="$(printf '%s' "$pr_info" | jq -r '.mergeStateStatus')"
+
             if [ "$state" = "MERGED" ]; then
               merged="true"
               break
             fi
+
+            if [ "$state" = "CLOSED" ]; then
+              echo "Release PR #$PR_NUMBER was closed without merging."
+              break
+            fi
+
+            if [ "$merge_state" = "CLEAN" ] || [ "$merge_state" = "HAS_HOOKS" ]; then
+              echo "Release PR #$PR_NUMBER is $merge_state; retrying squash merge..."
+              gh pr merge "$PR_NUMBER" --repo "$GH_REPO" --squash --admin || \
+              gh pr merge "$PR_NUMBER" --repo "$GH_REPO" --squash || true
+            fi
+
             sleep 5
           done
           echo "merged=$merged" >> "$GITHUB_OUTPUT"
