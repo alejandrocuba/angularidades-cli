@@ -7,6 +7,7 @@
 
 - Pure fns, immutable data, framework-native reactivity; no mutable shared state.
 - Never swallow errors silently; log w/ diagnostic context or bubble to explicit boundaries.
+- Forms & WebMCP: use framework-native signal/reactive forms (avoid manual `[value]`/`(input)` DOM wiring) and declare WebMCP attributes (`toolname`, `tooldescription`, `toolparamdescription`) on user-facing `<form>` elements; omit `toolautosubmit` on mutating or CAPTCHA-protected forms.
 
 ## 2. Architecture
 
