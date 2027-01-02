@@ -1,7 +1,7 @@
 # Core Agentic Engineering Protocols
 
 > [!NOTE]
-> Synced read-only from `alejandrocuba/dynamic-scaffolding`. Project overrides: `AGENTS.md`. Design/a11y/markup: [DESIGN-SYSTEM.core.md](DESIGN-SYSTEM.core.md) + `DESIGN-SYSTEM.md`.
+> Synced read-only from `alejandrocuba/repo-scaffolding-sync`. Project overrides: `AGENTS.md`. Design/a11y/markup: [DESIGN-SYSTEM.core.md](DESIGN-SYSTEM.core.md) + `DESIGN-SYSTEM.md`.
 
 ## 1. Determinism
 
@@ -16,10 +16,14 @@
 ## 3. Documentation
 
 - Comment/flag non-obvious, legacy, or surprising logic only.
+- Single source of truth: never duplicate CSS token values (hex codes, font stacks, spacing, radii) in `DESIGN-SYSTEM.md`; reference the CSS token file (e.g., `src/styles/tokens.css`).
+- No concrete versions in docs: never hardcode dependency/framework version numbers (or volatile counts/dates) in `README.md` or `AGENTS.md`; `package.json` and the lockfile are the source of truth.
 
 ## 4. Dependencies & Formatting
 
 - `pnpm` only; human approval required for `package.json`/lockfile edits.
+- CLI-only installs, scaffolds & upgrades: never hand-edit versions in `package.json` or guess commands/versions from memory. Query the package registry or official framework docs only when installing, scaffolding, or upgrading (especially majors), and use the package manager CLI plus the framework's official CLI/migration tool.
+- Dependency hygiene: run `pnpm peers check` on upgrades and `pnpm audit --audit-level=high` in CI.
 - Prettier per shared `.prettierrc` must pass pre-merge.
 
 ## 5. Security
